@@ -1,28 +1,39 @@
+"""Liest Zustände aus Home Assistant über die Supervisor-API."""
 import requests
+
+HASS_URL = "http://supervisor/core/api/states/"
+TIMEOUT = 15  # Sekunden
+
+
+class HASSError(Exception):
+    """Fehler beim Lesen aus Home Assistant."""
+
 
 class HASSInteractions:
     def __init__(self, supervisor_token: str):
-        self.supervisor_token = supervisor_token
         self.headers = {
-            "Authorization": f"Bearer {self.supervisor_token}",
+            "Authorization": f"Bearer {supervisor_token}",
             "Content-Type": "application/json",
         }
-        self.hass_url = "http://supervisor/core/api/states/"
 
     def get_state(self, entity_id: str) -> str:
-        """Retrieve the state of a given entity from Home Assistant."""
-        response = requests.get(f"{self.hass_url}{entity_id}", headers=self.headers)
-        response.raise_for_status()
-        return response.json().get('state', '')
-
-    def get_reading_date(self) -> str:
-        """Get the current date and time from Home Assistant."""
-        return self.get_state('sensor.date_time')
-    
-    def get_meter_reading(self, meter_sensor: str) -> float:
-        """Get the meter reading from a specified sensor."""
-        meter_reading = self.get_state(meter_sensor)
+        """Liefert den Zustand einer Entität."""
         try:
-            return float(meter_reading)
+            response = requests.get(f"{HASS_URL}{entity_id}", headers=self.headers, timeout=TIMEOUT)
+        except requests.RequestException as e:
+            raise HASSError(f"Home Assistant nicht erreichbar: {e}") from e
+        if response.status_code == 404:
+            raise HASSError(f"Entität '{entity_id}' gibt es in Home Assistant nicht.")
+        if not response.ok:
+            raise HASSError(f"Home Assistant antwortet mit HTTP {response.status_code} für '{entity_id}'.")
+        return str(response.json().get("state", ""))
+
+    def get_meter_reading(self, meter_sensor: str) -> float:
+        """Liefert den Zählerstand des angegebenen Sensors als Zahl."""
+        state = self.get_state(meter_sensor)
+        try:
+            return float(state)
         except ValueError:
-            raise ValueError(f"Invalid meter reading value: {meter_reading}")
+            raise HASSError(
+                f"Sensor '{meter_sensor}' liefert keinen Zahlenwert, sondern '{state}'."
+            ) from None

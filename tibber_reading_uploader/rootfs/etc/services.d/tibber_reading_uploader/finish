@@ -1,15 +1,14 @@
 #!/usr/bin/with-contenv bashio
+# shellcheck shell=bash
 # ==============================================================================
-# Stop the S6 supervision tree if the example service exits unexpectedly
+# Wird ausgeführt, wenn der Service endet. Das run-Skript läuft normalerweise
+# endlos; endet es trotzdem mit Fehler, wird das Add-on gestoppt.
 # ==============================================================================
 
 declare -i APP_EXIT_CODE=${1}
 
-# Wenn der Service-Exit-Code nicht 0 oder 256 ist, beende das System
 if (( APP_EXIT_CODE != 0 && APP_EXIT_CODE != 256 )); then
-  bashio::log.warning "Halte das Add-On mit Exit-Code ${APP_EXIT_CODE}"
+  bashio::log.warning "Service mit Exit-Code ${APP_EXIT_CODE} beendet, Add-on wird gestoppt."
   echo "${APP_EXIT_CODE}" > /run/s6-linux-init-container-results/exitcode
   exec /run/s6/basedir/bin/halt
-else
-  bashio::log.info "Der Service wird nach dem Beenden neu gestartet"
 fi

@@ -1,185 +1,120 @@
-import requests
+"""Ermittelt Zähler/Register bei Tibber und lädt den Zählerstand hoch."""
 import logging
-from datetime import datetime, timedelta
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
 
-# Konfigurieren Sie das Logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(message)s',
-    datefmt='%Y-%m-%d %H:%M:%S'
-)
+from tibber_api import TibberClient, TibberError
+
 logger = logging.getLogger(__name__)
 
+METER_QUERY = """
+query MeterInfo {
+  me {
+    meters {
+      items {
+        meter {
+          id
+          registers {
+            id
+          }
+        }
+      }
+    }
+    homes {
+      id
+      currentMeter {
+        id
+        meterNo
+      }
+    }
+  }
+}
+"""
+
+ADD_READING_MUTATION = """
+mutation AddMeterReadings($meterId: String!, $readingDate: String!, $registerId: String!, $value: Float!) {
+  me {
+    addMeterReadings(
+      meterId: $meterId,
+      readingDate: $readingDate,
+      readings: [{ id: $registerId, value: $value }]
+    ) {
+      success {
+        title
+        descriptionHtml
+      }
+      error {
+        statusCode
+        title
+        message
+      }
+    }
+  }
+}
+"""
+
+
+def round_reading(value: float) -> int:
+    """Rundet kaufmännisch (x,5 -> aufrunden), nicht wie Pythons round()."""
+    return int(Decimal(str(value)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
 class TibberUploader:
-    def __init__(self, token, hass_interactions, meter_sensor):
-        self.token = token
-        self.hass_interactions = hass_interactions
-        self.meter_sensor = meter_sensor
-        self.meter_id = None
-        self.register_id = None
+    def __init__(self, client: TibberClient):
+        self.client = client
 
-    def get_account_info(self, from_date, to_date):
-        tibber_url = "https://app.tibber.com/v4/gql"
-        tibber_headers = {
-            "Authorization": f"Bearer {self.token}",
-            "Content-Type": "application/json",
+    def find_meter(self) -> tuple[str, str]:
+        """Liefert (meter_id, register_id) des aktuellen Zählers."""
+        me = self.client.query(METER_QUERY).get("me") or {}
+        meters = {
+            item["meter"]["id"]: item["meter"]
+            for item in ((me.get("meters") or {}).get("items") or [])
+            if item and item.get("meter") and item["meter"].get("id")
         }
-        tibber_data = {
-            "query": """
-                query AccountInfo($readingsFromDate: String!, $readingsToDate: String!) {
-                    me {
-                        id
-                        firstName
-                        lastName
-                        email
-                        meters {
-                            items {
-                                meter {
-                                    id
-                                    title
-                                    description
-                                    registers {
-                                        id
-                                    }
-                                }
-                            }
-                        }
-                        homes {
-                            id
-                            address {
-                                addressText
-                                city
-                                postalCode
-                                country
-                            }
-                            currentMeter {
-                                id
-                                meterNo
-                                isUserRead
-                            }
-                            consumptionAnalysisItemsForUserReadMeter(from: $readingsFromDate, to: $readingsToDate, useDemoData: false) {
-                                from
-                                to
-                                meterReadingForCurrentMonthIsRecommended
-                                meterReadingForPreviousMonthIsRecommended
-                                meterReadings {
-                                    date
-                                    registers {
-                                        value
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            """,
-            "variables": {
-                "readingsFromDate": from_date,
-                "readingsToDate": to_date
+
+        for home in me.get("homes") or []:
+            current = (home or {}).get("currentMeter") or {}
+            meter = meters.get(current.get("id"))
+            if not meter:
+                continue
+            registers = meter.get("registers") or []
+            if not registers or not registers[0].get("id"):
+                raise TibberError(f"Zähler {current.get('meterNo') or meter['id']} hat kein Register.")
+            return meter["id"], registers[0]["id"]
+
+        raise TibberError(
+            "Kein Zähler mit Selbstablesung im Tibber-Konto gefunden. "
+            "Ist im Tibber-Konto ein Zähler für die manuelle Ablesung hinterlegt?"
+        )
+
+    def upload_reading(self, meter_reading: float, reading_date: date | None = None) -> None:
+        reading_date = reading_date or date.today()
+        value = round_reading(meter_reading)
+        meter_id, register_id = self.find_meter()
+
+        data = self.client.query(
+            ADD_READING_MUTATION,
+            {
+                "meterId": meter_id,
+                "readingDate": reading_date.isoformat(),
+                "registerId": register_id,
+                "value": value,
             },
-        }
-        response = requests.post(tibber_url, headers=tibber_headers, json=tibber_data)
-        response.raise_for_status()
-        return response.json()
+        )
+        result = ((data.get("me") or {}).get("addMeterReadings")) or {}
 
-    def extract_meter_info(self, account_info):
-        if not account_info or 'data' not in account_info:
-            raise ValueError("Keine gültigen Account-Informationen erhalten.")
+        error = result.get("error")
+        if error:
+            raise TibberError(
+                "Tibber hat den Zählerstand abgelehnt: "
+                f"{error.get('title') or ''} {error.get('message') or ''} "
+                f"(Status {error.get('statusCode')})".strip()
+            )
 
-        me = account_info['data'].get('me', {})
-        homes = me.get('homes', [])
-        meters_items = me.get('meters', {}).get('items', [])
-        
-        for home in homes:
-            current_meter = home.get('currentMeter')
-            if current_meter:
-                current_meter_id = current_meter.get('id')
-                if current_meter_id:
-                    for item in meters_items:
-                        meter = item.get('meter')
-                        if meter and meter.get('id') == current_meter_id:
-                            self.meter_id = current_meter_id
-                            if 'registers' in meter and len(meter['registers']) > 0:
-                                self.register_id = meter['registers'][0]['id']
-                            if not self.register_id:
-                                raise ValueError("Kein gültiger Register-ID gefunden.")
-                            return
-        raise ValueError("Konnte keine gültige meter_id oder register_id finden.")
+        success = result.get("success")
+        if not success:
+            raise TibberError(f"Unerwartete Antwort von Tibber: {result}")
 
-    def upload_reading(self):
-        reading_date = self.hass_interactions.get_reading_date()
-        yesterday_date = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
-        current_date = datetime.now().strftime("%Y-%m-%d")
-
-        meter_reading = self.hass_interactions.get_meter_reading(self.meter_sensor)
-
-        try:
-            account_info = self.get_account_info(yesterday_date, current_date)
-            self.extract_meter_info(account_info)
-        except Exception as e:
-            logger.error(f"Fehler beim Abrufen der Account-Informationen: {e}")
-            return
-
-        rounded_value = round(float(meter_reading))
-
-        tibber_url = "https://app.tibber.com/v4/gql"
-        tibber_headers = {
-            "Authorization": f"Bearer {self.token}",
-            "Content-Type": "application/json",
-        }
-        tibber_mutation_data = {
-            "query": """
-                mutation AddMeterReadings($meterId: String!, $readingDate: String!, $registerId: String!, $value: Float!) {
-                    me {
-                        addMeterReadings(
-                            meterId: $meterId,
-                            readingDate: $readingDate,
-                            readings: [
-                                {
-                                    id: $registerId,
-                                    value: $value
-                                }
-                            ]
-                        ) {
-                            success {
-                                inputTitle
-                                inputValue
-                                title
-                                descriptionHtml
-                                doneButtonText
-                            }
-                            error {
-                                statusCode
-                                title
-                                message
-                            }
-                        }
-                    }
-                }
-            """,
-            "variables": {
-                "meterId": self.meter_id,
-                "readingDate": reading_date,
-                "registerId": self.register_id,
-                "value": rounded_value
-            },
-        }
-
-        try:
-            tibber_mutation_response = requests.post(tibber_url, headers=tibber_headers, json=tibber_mutation_data)
-            tibber_mutation_response.raise_for_status()
-        except requests.RequestException as e:
-            logger.error(f"Fehler beim Hochladen des Zählerstands: {e}")
-            return
-        
-        response_data = tibber_mutation_response.json()
-        success = response_data.get('data', {}).get('me', {}).get('addMeterReadings', {}).get('success')
-        
-        if success is not None:
-            description_html = success.get('descriptionHtml')
-            if description_html:
-                logger.info(f"Tibber API-Antwort: {description_html}")
-        
-            logger.info(f"Zählerstand ({rounded_value}) wurde am {reading_date} übermittelt")
-        else:
-            logger.warning("Keine erfolgreiche Antwort von Tibber erhalten oder unerwartetes Antwortformat.")
+        if success.get("descriptionHtml"):
+            logger.info("Tibber: %s", success["descriptionHtml"])
+        logger.info("Zählerstand %s für %s an Tibber übermittelt.", value, reading_date.isoformat())

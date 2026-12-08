@@ -1,9 +1,9 @@
 # https://developers.home-assistant.io/docs/add-ons/configuration#add-on-config
 name: Tibber Reading Uploader
-version: "1.8.0"
+version: "1.9.0"
 slug: tibber-reading-uploader
 description: Uploads meter readings to Tibber
-url: "https://github.com/beaTejakulator/tibber_reading_uploader/tree/main/example"
+url: "https://github.com/MarvinEis/tibber_reading_uploader"
 arch:
   - armhf
   - armv7
@@ -11,16 +11,15 @@ arch:
   - amd64
   - i386
 homeassistant_api: true
-#startup: once
 init: false
-map:
-  - share:rw
 options:
   meter_sensor: ""
   email: ""
   password: ""
+  upload_time: "01:00"
 schema:
   meter_sensor: "str"
-  email: "str"
-  password: "str"
-image: "ghcr.io/beatejakulator/{arch}-tibber-reading-uploader"
+  email: "email"
+  password: "password"
+  upload_time: "match(^([01][0-9]|2[0-3]):[0-5][0-9]$)"
+image: "ghcr.io/marvineis/{arch}-tibber-reading-uploader"
