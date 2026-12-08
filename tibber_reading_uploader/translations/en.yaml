@@ -1,4 +1,13 @@
 configuration:
-  message:
-    name: Message
-    description: The message that will be printed to the log when starting this example add-on.
+  meter_sensor:
+    name: Meter sensor
+    description: Entity ID of the sensor holding the current meter reading in kWh, e.g. sensor.electricity_meter_total.
+  email:
+    name: Tibber e-mail
+    description: E-mail address of your Tibber account.
+  password:
+    name: Tibber password
+    description: Password of your Tibber account.
+  upload_time:
+    name: Upload time
+    description: Time of day (HH:MM, local time) at which the reading is uploaded. Default 01:00.

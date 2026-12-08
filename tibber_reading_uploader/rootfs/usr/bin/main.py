@@ -1,67 +1,70 @@
-import os
+"""Einmaliger Upload des Zählerstands zu Tibber.
+
+Exit-Codes (vom run-Skript ausgewertet):
+  0 = erfolgreich
+  1 = vorübergehender Fehler, später erneut versuchen
+  2 = Konfigurationsfehler, erneutes Versuchen bringt nichts
+"""
 import logging
-import socket
-import time
-from auth import get_tibber_token
+import os
+import sys
+
+from hass_interactions import HASSError, HASSInteractions
+from tibber_api import TibberClient, TibberError, get_tibber_token
 from uploader import TibberUploader
-from hass_interactions import HASSInteractions  # Sie benötigen HASSInteractions
 
-# Konfigurieren Sie das Logging
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
+EXIT_OK = 0
+EXIT_RETRY = 1
+EXIT_CONFIG = 2
 
-def is_connected():
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+    stream=sys.stdout,
+)
+logger = logging.getLogger("tibber_reading_uploader")
+
+
+def main() -> int:
+    email = os.getenv("EMAIL")
+    password = os.getenv("PASSWORD")
+    meter_sensor = os.getenv("METER_SENSOR")
+    supervisor_token = os.getenv("SUPERVISOR_TOKEN")
+
+    missing = [
+        name
+        for name, value in (("email", email), ("password", password), ("meter_sensor", meter_sensor))
+        if not value
+    ]
+    if missing:
+        logger.error("Fehlende Einstellungen in der Add-on-Konfiguration: %s", ", ".join(missing))
+        return EXIT_CONFIG
+    if not supervisor_token:
+        logger.error("SUPERVISOR_TOKEN fehlt – läuft das Skript als Home-Assistant-Add-on?")
+        return EXIT_CONFIG
+
+    hass = HASSInteractions(supervisor_token)
     try:
-        socket.create_connection(("8.8.8.8", 53))
-        return True
-    except OSError:
-        return False
+        meter_reading = hass.get_meter_reading(meter_sensor)
+    except HASSError as e:
+        logger.error("%s", e)
+        return EXIT_RETRY
+    logger.info("Zählerstand aus %s: %s", meter_sensor, meter_reading)
 
-MAX_RETRIES = 60  # Erhöht auf 60 Versuche
-RETRY_DELAY = 5   # 5 Sekunden Verzögerung
-
-if __name__ == "__main__":
-    retries = 0
-    while not is_connected() and retries < MAX_RETRIES:
-        logger.info(f"Keine Internetverbindung. Warte {RETRY_DELAY} Sekunden... (Versuch {retries + 1}/{MAX_RETRIES})")
-        time.sleep(RETRY_DELAY)
-        retries += 1
-
-    if not is_connected():
-        logger.error("Fehler: Keine Internetverbindung nach mehreren Versuchen.")
-        exit(1)
-
-    # Anmeldeinformationen aus Umgebungsvariablen lesen
-    email = os.getenv('EMAIL')
-    password = os.getenv('PASSWORD')
-    supervisor_token = os.getenv('SUPERVISOR_TOKEN')  # Umgebungsfaktor für HASSInteractions
-
-    # Überprüfen, ob Anmeldeinformationen vorhanden sind
-    if not email or not password or not supervisor_token:
-        logger.error("Die Anmeldeinformationen oder Konfigurationen sind nicht korrekt gesetzt.")
-        raise ValueError("Die Anmeldeinformationen oder Konfigurationen sind nicht korrekt gesetzt.")
-
-    # Token abrufen
     try:
         token = get_tibber_token(email, password)
-        logger.info("Token erfolgreich abgerufen.")
-    except Exception as e:
-        logger.error(f"Fehler beim Abrufen des Tokens: {e}")
-        raise
+        logger.info("Bei Tibber angemeldet.")
+        TibberUploader(TibberClient(token)).upload_reading(meter_reading)
+    except TibberError as e:
+        logger.error("%s", e)
+        return EXIT_RETRY
+    except Exception:  # noqa: BLE001 – unerwartete Fehler sollen das Add-on nicht abschießen
+        logger.exception("Unerwarteter Fehler beim Upload")
+        return EXIT_RETRY
 
-    # Umgebungsvariablen für die restlichen Parameter lesen
-    meter_id = os.getenv('METER_ID')
-    register_id = os.getenv('REGISTER_ID')
-    meter_sensor = os.getenv('METER_SENSOR')
+    return EXIT_OK
 
-    # HASSInteractions-Instanz erstellen
-    hass_interactions = HASSInteractions(supervisor_token)
 
-    # TibberUploader-Instanz erstellen und Ausführung starten
-    try:
-        uploader = TibberUploader(token, hass_interactions, meter_sensor)  # Hier den meter_sensor übergeben
-        logger.info("Upload-Prozess erfolgreich gestartet.")  # Meldung vor dem Start des Upload-Prozesses
-        uploader.upload_reading()  # Upload-Prozess starten
-    except Exception as e:
-        logger.error(f"Fehler beim Starten des Upload-Prozesses: {e}")
-        raise
+if __name__ == "__main__":
+    sys.exit(main())

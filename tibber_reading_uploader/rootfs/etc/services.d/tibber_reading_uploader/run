@@ -1,23 +1,69 @@
 #!/usr/bin/with-contenv bashio
+# shellcheck shell=bash
 # ==============================================================================
-# Startet den Tibber Uploader Service zu einer bestimmten Tageszeit
+# Lädt den Zählerstand einmal täglich zur eingestellten Uhrzeit zu Tibber hoch.
+# Bei vorübergehenden Fehlern wird es mehrmals erneut versucht, statt das
+# Add-on zu beenden (sonst startet Home Assistant es im Minutentakt neu).
 # ==============================================================================
 
-# Set environment variables from the add-on configuration
-export METER_SENSOR=$(bashio::config 'meter_sensor')
-export EMAIL=$(bashio::config 'email')
-export PASSWORD=$(bashio::config 'password')
+METER_SENSOR=$(bashio::config 'meter_sensor')
+EMAIL=$(bashio::config 'email')
+PASSWORD=$(bashio::config 'password')
+UPLOAD_TIME=$(bashio::config 'upload_time' '01:00')
+export METER_SENSOR EMAIL PASSWORD
 
-# Log the start time and environment variables
-echo "=================================================================================================="
-echo -e "################ \e[32mStarting Tibber Uploader service at $(date)\e[0m ################"
-echo "=================================================================================================="
+LAST_UPLOAD_FILE=/data/last_upload
+RETRY_DELAY=900   # 15 Minuten
+MAX_RETRIES=8     # also bis zu 2 Stunden lang erneut versuchen
 
-# Starten Sie den Service
-python3 /usr/bin/main.py
+seconds_until_upload_time() {
+    python3 - "${UPLOAD_TIME}" <<'PY'
+import sys
+from datetime import datetime, timedelta
+hour, minute = map(int, sys.argv[1].split(":"))
+now = datetime.now()
+target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+if target <= now:
+    target += timedelta(days=1)
+print(int((target - now).total_seconds()) + 1)
+PY
+}
 
-echo -e "\e[32mNächste Übermittlung um 01:00 Uhr\e[0m"
+upload_with_retries() {
+    local attempt=1 rc
+    while true; do
+        python3 /usr/bin/main.py
+        rc=$?
+        if (( rc == 0 )); then
+            date +%F > "${LAST_UPLOAD_FILE}"
+            return 0
+        fi
+        if (( rc == 2 )); then
+            bashio::log.error "Konfigurationsfehler – bitte die Add-on-Einstellungen prüfen und das Add-on neu starten."
+            return 2
+        fi
+        if (( attempt >= MAX_RETRIES )); then
+            bashio::log.error "Upload nach ${MAX_RETRIES} Versuchen fehlgeschlagen. Nächster Versuch zur nächsten Upload-Zeit."
+            return 1
+        fi
+        bashio::log.warning "Upload fehlgeschlagen (Versuch ${attempt}/${MAX_RETRIES}). Neuer Versuch in $((RETRY_DELAY / 60)) Minuten."
+        attempt=$((attempt + 1))
+        sleep "${RETRY_DELAY}"
+    done
+}
 
+bashio::log.info "Tibber Reading Uploader gestartet. Tägliche Übermittlung um ${UPLOAD_TIME} Uhr."
 
-# Warten Sie bis 01:00 Uhr morgens
-s6-sleep $(($(date -d '01:00' +%s) - $(date +%s) + 24*3600))
+# Beim Start sofort hochladen, außer heute wurde schon erfolgreich übermittelt.
+if [[ -f "${LAST_UPLOAD_FILE}" && "$(cat "${LAST_UPLOAD_FILE}")" == "$(date +%F)" ]]; then
+    bashio::log.info "Zählerstand wurde heute bereits übermittelt."
+else
+    upload_with_retries
+fi
+
+while true; do
+    wait_seconds=$(seconds_until_upload_time)
+    bashio::log.info "Nächste Übermittlung um ${UPLOAD_TIME} Uhr (in $((wait_seconds / 3600)) h $(((wait_seconds % 3600) / 60)) min)."
+    sleep "${wait_seconds}"
+    upload_with_retries
+done

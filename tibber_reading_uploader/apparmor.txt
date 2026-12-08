@@ -1,6 +1,6 @@
 #include <tunables/global>
 
-profile tibber-uploader flags=(attach_disconnected, mediate_deleted) {
+profile tibber-reading-uploader flags=(attach_disconnected, mediate_deleted) {
   #include <abstractions/base>
 
   # Capabilities
@@ -27,27 +27,9 @@ profile tibber-uploader flags=(attach_disconnected, mediate_deleted) {
   # Access to options.json and other files within your addon
   /data/** rw,
 
-  # Start new profile for service
-  /usr/bin/tibber_uploader.py cx -> tibber_uploader,
-
-  profile tibber_uploader flags=(attach_disconnected, mediate_deleted) {
-    #include <abstractions/base>
-
-    # Receive signals from S6-Overlay
-    signal (receive) peer=*_tibber-uploader,
-
-    # Access to options.json and other files within your addon
-    /data/** rw,
-
-    # Access to mapped volumes specified in config.yaml
-    /share/** rw,
-
-    # Access required for service functionality
-    /usr/bin/python3 r,
-    /usr/bin/tibber_uploader.py rix,
-    /bin/bash rix,
-    /bin/echo ix,
-    /etc/passwd r,
-    /dev/tty rw,
-  }
+  # Netzwerk (Tibber-API, Home-Assistant-API)
+  network inet stream,
+  network inet6 stream,
+  network inet dgram,
+  network inet6 dgram,
 }

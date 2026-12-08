@@ -1,0 +1,13 @@
+configuration:
+  meter_sensor:
+    name: Zähler-Sensor
+    description: Entitäts-ID des Sensors mit dem aktuellen Zählerstand in kWh, z. B. sensor.stromzaehler_gesamt.
+  email:
+    name: Tibber-E-Mail
+    description: E-Mail-Adresse deines Tibber-Kontos.
+  password:
+    name: Tibber-Passwort
+    description: Passwort deines Tibber-Kontos.
+  upload_time:
+    name: Upload-Uhrzeit
+    description: Uhrzeit (HH:MM, Ortszeit), zu der der Zählerstand täglich übermittelt wird. Standard 01:00.
